@@ -12,6 +12,26 @@ service cloud.firestore {
       return request.auth.uid == userId;
     }
     
+    // Helper function to check if user is admin
+    function isAdmin() {
+      return isSignedIn() && 
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    
+    // Helper function to check if user is community moderator
+    function isCommunityModerator(communityId) {
+      let community = get(/databases/$(database)/documents/communities/$(communityId));
+      return isSignedIn() && 
+             (community.data.creatorId == request.auth.uid || 
+              request.auth.uid in community.data.moderators);
+    }
+    
+    // Helper function to check if user is verified (17+)
+    function isVerified() {
+      return isSignedIn() && 
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isVerified == true;
+    }
+    
     // ========== MARKETPLACE COLLECTIONS ==========
     
     // Products - anyone can read, special write rules
@@ -26,16 +46,64 @@ service cloud.firestore {
       allow update: if isSignedIn() && 
                       request.resource.data.diff(resource.data).affectedKeys()
                         .hasOnly(['stats']);
+      // Allow admins to mark products as deleted
+      allow update: if isAdmin() && 
+                      request.resource.data.diff(resource.data).affectedKeys()
+                        .hasOnly(['isDeleted', 'deletedAt', 'deletedBy']);
+      // Allow admins to delete products
+      allow delete: if isAdmin();
     }
     
     // Users collection - allow wallet and ownedProducts updates for purchases
     match /users/{userId} {
       allow read: if isSignedIn();
       allow create: if isOwner(userId);
+
+      // Full update for own doc
       allow update: if isOwner(userId);
+      
+      // Admin can update verification status and moderation fields
+      allow update: if isAdmin() && 
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['isVerified', 'verificationStatus', 'verifiedAt', 'verifiedBy', 
+                    'isBanned', 'banType', 'banReason', 'bannedAt', 'banExpiresAt', 'bannedBy',
+                    'unbannedAt', 'unbannedBy', 'warnings', 'lastWarning', 'lastWarningDate',
+                    'warnedAt', 'warnedBy', 'revokedAt', 'revokedBy',
+                    'warningsCount', 'isSuspended', 'suspendedReason', 'suspendedAt', 'suspendedBy',
+                    'accountStatus']);
+
+      // Only followers/following counters
       allow update: if isSignedIn() && 
-                      request.resource.data.diff(resource.data).affectedKeys()
-                        .hasOnly(['followersCount', 'followingCount']);
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['followersCount', 'followingCount']);
+
+      // Only wallet-related fields: wallet, coins, diamonds, ownedProducts
+      allow update: if isSignedIn() && 
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['wallet', 'coins', 'diamonds', 'ownedProducts']);
+
+      // Allow any authenticated user to update reporting stats
+      allow update: if isSignedIn() && 
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['reportsReceived', 'lastReportedAt']);
+      
+      // User's hidden posts (Web App)
+      match /hidden/{postId} {
+        allow read: if isOwner(userId);
+        allow write: if isOwner(userId);
+      }
+      
+      // User's saved posts (Web App)
+      match /saved/{postId} {
+        allow read: if isOwner(userId);
+        allow write: if isOwner(userId);
+      }
+      
+      // User's bookmarks (Web App)
+      match /bookmarks/{postId} {
+        allow read: if isOwner(userId);
+        allow write: if isOwner(userId);
+      }
     }
     
     // Libraries - users can read and write their own
@@ -125,20 +193,38 @@ service cloud.firestore {
     // Communities collection
     match /communities/{communityId} {
       allow read: if isSignedIn();
-      allow write: if isSignedIn();
+      allow create: if isSignedIn();
+      // Allow creator/moderators to update community
+      allow update: if isSignedIn() && isCommunityModerator(communityId);
+      // Allow anyone to update member-related fields
+      allow update: if isSignedIn() && 
+                      request.resource.data.diff(resource.data).affectedKeys()
+                        .hasOnly(['members', 'memberCount']);
+      // Allow admins to disable communities
+      allow update: if isAdmin() && 
+                      request.resource.data.diff(resource.data).affectedKeys()
+                        .hasOnly(['isDisabled', 'disabledAt', 'disabledBy', 'disabledReason']);
+      allow delete: if isSignedIn() && resource.data.creatorId == request.auth.uid;
       
       match /posts/{postId} {
         allow read: if isSignedIn();
         allow create: if isSignedIn();
-        allow update: if isSignedIn();
+        allow update: if isSignedIn() && 
+                        (resource.data.authorId == request.auth.uid || 
+                         isCommunityModerator(communityId));
+        // Allow admins to delete posts
+        allow delete: if isAdmin();
+        // Allow post author or community moderators to delete
         allow delete: if isSignedIn() && 
                         (resource.data.authorId == request.auth.uid || 
-                         get(/databases/$(database)/documents/communities/$(communityId)).data.uid == request.auth.uid);
+                         isCommunityModerator(communityId));
         
         match /comments/{commentId} {
           allow read: if isSignedIn();
           allow create: if isSignedIn();
           allow update: if isSignedIn() && resource.data.authorId == request.auth.uid;
+          // Allow admins to delete comments
+          allow delete: if isAdmin();
           allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
         }
       }
@@ -147,6 +233,8 @@ service cloud.firestore {
         allow read: if isSignedIn();
         allow create: if isSignedIn();
         allow update: if isSignedIn();
+        // Allow admins to delete blogs
+        allow delete: if isAdmin();
         allow delete: if isSignedIn() && 
                         (resource.data.authorId == request.auth.uid || 
                          get(/databases/$(database)/documents/communities/$(communityId)).data.uid == request.auth.uid);
@@ -155,6 +243,8 @@ service cloud.firestore {
           allow read: if isSignedIn();
           allow create: if isSignedIn();
           allow update: if isSignedIn() && resource.data.authorId == request.auth.uid;
+          // Allow admins to delete comments
+          allow delete: if isAdmin();
           allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
         }
       }
@@ -280,6 +370,8 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create: if isSignedIn();
       allow update: if isSignedIn() && resource.data.senderId == request.auth.uid;
+      // Allow admins to delete messages
+      allow delete: if isAdmin();
       allow delete: if isSignedIn() && resource.data.senderId == request.auth.uid;
     }
     
@@ -423,32 +515,68 @@ service cloud.firestore {
       allow write: if isSignedIn() && request.auth.uid == userId;
     }
     
-    // Global Posts collection
+    // Global Posts collection (Web App: public read)
     match /posts/{postId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
-      allow update: if isSignedIn();
-      allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+      allow read: if true;
+      allow create: if isSignedIn() && 
+                      (request.resource.data.authorId == request.auth.uid || 
+                       request.resource.data.userId == request.auth.uid);
+      // Allow admins to mark posts as deleted (must come before general update rule)
+      allow update: if isAdmin() && 
+                      request.resource.data.diff(resource.data).affectedKeys()
+                        .hasOnly(['isDeleted', 'deletedAt', 'deletedBy', 'deletionReason']);
+      // Allow users to update their own posts
+      allow update: if isSignedIn() && 
+                      (resource.data.authorId == request.auth.uid || 
+                       resource.data.userId == request.auth.uid);
+      // Allow admins to delete posts
+      allow delete: if isAdmin();
+      allow delete: if isSignedIn() && 
+                      (resource.data.authorId == request.auth.uid || 
+                       resource.data.userId == request.auth.uid);
       
       match /comments/{commentId} {
-        allow read: if isSignedIn();
+        allow read: if true;
         allow create: if isSignedIn();
-        allow update: if isSignedIn() && resource.data.userId == request.auth.uid;
-        allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+        // Allow admins to mark comments as deleted (must come before general update rule)
+        allow update: if isAdmin() && 
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly(['isDeleted', 'deletedAt', 'deletedBy']);
+        // Allow users to update their own comments
+        allow update: if isSignedIn() && 
+                        (resource.data.userId == request.auth.uid || 
+                         resource.data.authorId == request.auth.uid);
+        // Allow admins to delete comments
+        allow delete: if isAdmin();
+        allow delete: if isSignedIn() && 
+                        (resource.data.userId == request.auth.uid || 
+                         resource.data.authorId == request.auth.uid);
       }
     }
     
-    // Stories collection
+    // Top-level Comments collection (Web App)
+    match /comments/{commentId} {
+      allow read: if true;
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && resource.data.authorId == request.auth.uid;
+      // Allow admins to delete comments
+      allow delete: if isAdmin();
+      allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+    }
+    
+    // Stories collection (Web App: public read)
     match /stories/{storyId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if isSignedIn();
+      allow update: if isSignedIn() && resource.data.userId == request.auth.uid;
+      // Allow admins to delete stories
+      allow delete: if isAdmin();
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
     }
     
-    // Polls collection
+    // Polls collection (Web App: public read)
     match /polls/{pollId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow update: if isSignedIn();
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
@@ -461,9 +589,9 @@ service cloud.firestore {
       }
     }
     
-    // Quizzes collection
+    // Quizzes collection (Web App: public read)
     match /quizzes/{quizId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow update: if isSignedIn();
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
@@ -476,9 +604,9 @@ service cloud.firestore {
       }
     }
     
-    // Questions collection
+    // Questions collection (Web App: public read)
     match /questions/{questionId} {
-      allow read: if isSignedIn();
+      allow read: if true;
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow update: if isSignedIn();
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
@@ -531,6 +659,53 @@ service cloud.firestore {
       allow create: if isSignedIn();
       allow update: if isSignedIn();
       allow delete: if isSignedIn();
+    }
+    
+    // ========== REPORTS SYSTEM COLLECTIONS ==========
+    
+    // Reports collection - User reporting system
+    match /reports/{reportId} {
+      // Admins can read all reports; users can read their own reports (for duplicate checking);
+      // community moderators can read reports scoped to their community.
+      allow read: if isAdmin() || 
+                    (isSignedIn() && resource.data.reporterId == request.auth.uid) ||
+                    (isSignedIn() &&
+                      resource.data.communityId != null &&
+                      isCommunityModerator(resource.data.communityId));
+      
+      // Any authenticated user can create a report with validation
+      allow create: if isSignedIn() && 
+                      request.resource.data.reporterId == request.auth.uid &&
+                      request.resource.data.reportedId != request.auth.uid && // Can't report yourself
+                      request.resource.data.status == 'pending' && // Must start as pending
+                      request.resource.data.isResolved == false && // Must not be pre-resolved
+                      request.resource.data.reviewedBy == null && // No pre-assigned reviewer
+                      request.resource.data.description.size() <= 500; // Description limit
+      
+      // Platform admins can update any field.
+      // Community moderators can only update community-scoped reports with limited fields.
+      allow update: if (isAdmin() && 
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly(['status', 'reviewedBy', 'reviewedAt', 'updatedAt', 
+                                    'actionTaken', 'actionDetails', 'adminNotes', 'isResolved', 'priority'])) ||
+                       (isSignedIn() &&
+                        resource.data.communityId != null &&
+                        isCommunityModerator(resource.data.communityId) &&
+                        request.resource.data.diff(resource.data).affectedKeys()
+                          .hasOnly(['status', 'actionTaken', 'communityReviewedBy',
+                                    'communityReviewedAt', 'adminNotes', 'isResolved', 'updatedAt']));
+      
+      // Only admins can delete reports
+      allow delete: if isAdmin();
+    }
+    
+    // Admin Actions Log - tracks all admin moderation actions
+    match /admin_actions/{actionId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      // Actions log is immutable - no updates or deletes allowed
+      allow update: if false;
+      allow delete: if false;
     }
     
   }

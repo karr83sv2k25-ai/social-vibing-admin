@@ -1,10 +1,11 @@
 // firebaseConfig.js
 // Initializes Firebase using config from `expo-constants` (populated from .env via app.config.js)
 import Constants from 'expo-constants';
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeAuth, getReactNativePersistence, getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const extra = (Constants.expoConfig && Constants.expoConfig.extra) || (Constants.manifest && Constants.manifest.extra) || {};
 
@@ -18,10 +19,23 @@ const firebaseConfig = {
   measurementId: extra.FIREBASE_MEASUREMENT_ID,
 };
 
-const app = initializeApp(firebaseConfig);
+// Guard against double initialization
+const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-// Initialize Firebase services
-const auth = getAuth(app);
+// Initialize Firebase services with persistence
+let auth;
+if (Platform.OS === 'web') {
+  auth = getAuth(app);
+} else {
+  try {
+    auth = initializeAuth(app, {
+      persistence: getReactNativePersistence(AsyncStorage)
+    });
+  } catch (e) {
+    // If auth is already initialized, just get the existing instance
+    auth = getAuth(app);
+  }
+}
 const db = getFirestore(app);
 
 // Firebase Analytics is web-only. Initialize it only on web to avoid runtime errors on native.
