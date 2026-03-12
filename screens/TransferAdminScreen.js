@@ -10,10 +10,11 @@ import {
   TextInput,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
+import { Ionicons } from "@expo/vector-icons";
 import { s } from "../styles/styles";
 import { C } from "../components/Theme";
 import { firebaseApp } from "../firebaseConfig";
-import { getFirestore, collection, query, where, getDocs, updateDoc, doc, getDoc, addDoc } from "firebase/firestore";
+import { getFirestore, updateDoc, doc, getDoc, addDoc, collection, arrayUnion, arrayRemove } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 
 const db = getFirestore(firebaseApp);
@@ -36,26 +37,55 @@ export default function TransferAdminScreen({ navigation, route }) {
   const fetchMembers = async () => {
     try {
       setLoading(true);
-      const q = query(
-        collection(db, "communities_members"),
-        where("communityId", "==", communityId),
-        where("blocked", "!=", true)
+
+      // Read members array directly from the community document
+      // (same approach as CommunityMembersScreen — avoids missing index issues)
+      const communityDoc = await getDoc(doc(db, "communities", communityId));
+      if (!communityDoc.exists()) {
+        Alert.alert("Error", "Community not found");
+        setLoading(false);
+        return;
+      }
+
+      const communityData = communityDoc.data();
+      const membersArray = communityData.members || [];
+
+      // Exclude current admin and fetch user details for the rest
+      const eligibleIds = membersArray.filter((uid) => uid !== currentAdminId);
+
+      const membersData = await Promise.all(
+        eligibleIds.map(async (uid, index) => {
+          try {
+            const userDoc = await getDoc(doc(db, "users", uid));
+            const userData = userDoc.exists() ? userDoc.data() : {};
+            const adminIds = communityData.adminIds || [];
+            return {
+              id: `member_${index}`,
+              userId: uid,
+              role: adminIds.includes(uid) ? "admin" : "member",
+              displayName:
+                userData.displayName ||
+                userData.username ||
+                userData.name ||
+                `User ${uid.substring(0, 8)}`,
+              photoURL:
+                userData.photoURL ||
+                userData.profilePicture ||
+                userData.profileImage ||
+                null,
+            };
+          } catch {
+            return {
+              id: `member_${index}`,
+              userId: uid,
+              role: "member",
+              displayName: `User ${uid.substring(0, 8)}`,
+              photoURL: null,
+            };
+          }
+        })
       );
-      
-      const querySnapshot = await getDocs(q);
-      const membersData = [];
-      
-      querySnapshot.forEach((doc) => {
-        const data = doc.data();
-        // Exclude current admin
-        if (data.userId !== currentAdminId) {
-          membersData.push({
-            id: doc.id,
-            ...data,
-          });
-        }
-      });
-      
+
       setMembers(membersData);
       setLoading(false);
     } catch (error) {
@@ -95,28 +125,34 @@ export default function TransferAdminScreen({ navigation, route }) {
           text: "I Understand",
           onPress: async () => {
             try {
-              // Update community admin
+              const now = new Date().toISOString();
+
+              // Transfer ownership on the community document:
+              // - Set the new creatorId / adminId / uid
+              // - Remove new owner from adminIds (co-admins) if they were there
+              // - Add old owner to adminIds so they keep staff access
               await updateDoc(doc(db, "communities", communityId), {
+                creatorId: selectedMember.userId,
                 adminId: selectedMember.userId,
                 uid: selectedMember.userId,
                 previousAdmin: currentAdminId,
-                adminTransferredAt: new Date().toISOString(),
+                adminTransferredAt: now,
+                adminIds: arrayRemove(selectedMember.userId), // ensure not duplicate in co-admins
               });
 
-              // Update new admin member record
-              await updateDoc(doc(db, "communities_members", selectedMember.id), {
-                role: "owner",
-                promotedAt: new Date().toISOString(),
+              // Optionally demote old owner to co-admin so they retain staff visibility
+              await updateDoc(doc(db, "communities", communityId), {
+                adminIds: arrayUnion(currentAdminId),
               });
 
-              // Add to management records
+              // Add to management records (immutable audit log)
               await addDoc(collection(db, "management_records"), {
                 communityId: communityId,
                 type: "admin_transfer",
                 fromUserId: currentAdminId,
                 toUserId: selectedMember.userId,
-                timestamp: new Date().toISOString(),
-                details: "Admin rights transferred",
+                timestamp: now,
+                details: `Admin rights transferred to ${selectedMember.displayName}`,
               });
 
               Alert.alert(
@@ -141,8 +177,12 @@ export default function TransferAdminScreen({ navigation, route }) {
 
   const filteredMembers = members.filter((member) => {
     const searchLower = searchQuery.toLowerCase();
+    const name = member.displayName || "";
     const userId = member.userId || member.id || "";
-    return userId.toLowerCase().includes(searchLower);
+    return (
+      name.toLowerCase().includes(searchLower) ||
+      userId.toLowerCase().includes(searchLower)
+    );
   });
 
   const MemberCard = ({ member }) => {
@@ -166,22 +206,31 @@ export default function TransferAdminScreen({ navigation, route }) {
           colors={isSelected ? C.gradientGreen : role === "admin" ? C.gradientBlue : ["#444", "#333"]}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 0 }}
-          style={{
-            borderRadius: 12,
-            padding: 1.5,
-          }}
+          style={{ borderRadius: 12, padding: 1.5 }}
         >
           <View style={{ backgroundColor: C.card, borderRadius: 12, padding: 14 }}>
             <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <Image
-                source={{ uri: `https://i.pravatar.cc/80?u=${userId}` }}
-                style={{ width: 50, height: 50, borderRadius: 25 }}
-              />
-              
+              {member.photoURL ? (
+                <Image
+                  source={{ uri: member.photoURL }}
+                  style={{ width: 50, height: 50, borderRadius: 25 }}
+                />
+              ) : (
+                <View
+                  style={{
+                    width: 50, height: 50, borderRadius: 25,
+                    backgroundColor: "#333",
+                    justifyContent: "center", alignItems: "center",
+                  }}
+                >
+                  <Ionicons name="person" size={24} color="#888" />
+                </View>
+              )}
+
               <View style={{ flex: 1, marginLeft: 12 }}>
                 <View style={{ flexDirection: "row", alignItems: "center" }}>
                   <Text style={{ color: C.text, fontSize: 16, fontWeight: "700" }}>
-                    User {userId.substring(0, 8)}...
+                    {member.displayName}
                   </Text>
                   {role === "admin" && (
                     <Text

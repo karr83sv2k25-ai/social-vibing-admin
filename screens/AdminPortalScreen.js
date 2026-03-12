@@ -508,7 +508,11 @@ export default function AdminPortalScreen({ navigation }) {
           title="Manage Co-Admins"
           colors={C.gradientBlue}
           icon="👨‍💼"
-          onPress={() => go("ManageCoAdmins")}
+          onPress={() => navigation.navigate("ManageCoAdmins", {
+            communityId: selectedCommunity.id,
+            communityName: selectedCommunity.category,
+            currentAdminId: selectedCommunity.adminId || selectedCommunity.uid || selectedCommunity.creatorId,
+          })}
         />
         <BorderRow title="Transfer Admin" colors={C.gradientPink} icon="🔄" onPress={() => navigation.navigate("TransferAdmin", { 
           communityId: selectedCommunity.id,
