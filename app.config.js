@@ -17,9 +17,8 @@ export default ({ config }) => {
       CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME,
       CLOUDINARY_UPLOAD_PRESET: process.env.CLOUDINARY_UPLOAD_PRESET,
       CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY,
-      // EAS project config
       eas: {
-        projectId: '35c15466-96db-41d5-87b3-d804c74ab77b',
+        projectId: 'ccb43dbc-26cf-4b81-8f98-88cb2875b4e1',
       },
     },
   };

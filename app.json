@@ -39,10 +39,7 @@
       "FIREBASE_MEASUREMENT_ID": "G-496NQLYE01",
       "CLOUDINARY_CLOUD_NAME": "djov7kouf",
       "CLOUDINARY_UPLOAD_PRESET": "community_uploads",
-      "CLOUDINARY_API_KEY": "363822471338698",
-      "eas": {
-        "projectId": "35c15466-96db-41d5-87b3-d804c74ab77b"
-      }
+      "CLOUDINARY_API_KEY": "363822471338698"
     }
   }
 }
